@@ -7,6 +7,7 @@
 class ProctoringShield {
   constructor(options = {}) {
     this.studentId = options.studentId || null;
+    this.batchId = options.batchId || 'default';
     this.sessionId = options.sessionId || null;
     this.violationLimit = options.violationLimit || 3;
     this.onViolation = options.onViolation || (() => {});
@@ -21,8 +22,9 @@ class ProctoringShield {
     this.initRefreshLockHandler();
   }
 
-  setSession(studentId, sessionId, violationLimit = 3) {
+  setSession(studentId, sessionId, violationLimit = 3, batchId = 'default') {
     this.studentId = studentId;
+    this.batchId = batchId || 'default';
     this.sessionId = sessionId;
     this.violationLimit = violationLimit;
     this.isExamActive = true;
@@ -42,6 +44,7 @@ class ProctoringShield {
       const state = this.getStateCallback();
       const payload = JSON.stringify({
         studentId: this.studentId,
+        batchId: this.batchId,
         reason: 'Browser window or tab was closed',
         currentAnswers: state.currentAnswers || {},
         currentIndex: state.currentIndex || 0,
@@ -221,6 +224,7 @@ class ProctoringShield {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           studentId: this.studentId,
+          batchId: this.batchId,
           type,
           details
         })

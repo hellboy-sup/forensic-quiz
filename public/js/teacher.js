@@ -41,12 +41,39 @@ document.addEventListener('DOMContentLoaded', () => {
   const saveQuestionsBtn = document.getElementById('saveQuestionsBtn');
 
   // Settings
+  const cfgBatchName = document.getElementById('cfgBatchName');
   const cfgTitle = document.getElementById('cfgTitle');
   const cfgDuration = document.getElementById('cfgDuration');
   const cfgViolations = document.getElementById('cfgViolations');
-  const cfgPassMark = document.getElementById('cfgPassMark');
   const cfgPasscode = document.getElementById('cfgPasscode');
   const saveSettingsBtn = document.getElementById('saveSettingsBtn');
+
+  // Batch Selector & Modals
+  const batchSelect = document.getElementById('batchSelect');
+  const copyBatchLinkBtn = document.getElementById('copyBatchLinkBtn');
+  const openCreateBatchBtn = document.getElementById('openCreateBatchBtn');
+  const deleteBatchBtn = document.getElementById('deleteBatchBtn');
+  const createBatchModal = document.getElementById('createBatchModal');
+  const closeCreateBatchModalBtn = document.getElementById('closeCreateBatchModalBtn');
+  const cancelCreateBatchBtn = document.getElementById('cancelCreateBatchBtn');
+  const confirmCreateBatchBtn = document.getElementById('confirmCreateBatchBtn');
+  const newBatchNameInput = document.getElementById('newBatchName');
+  const newBatchExamTitleInput = document.getElementById('newBatchExamTitle');
+  const newBatchDurationInput = document.getElementById('newBatchDuration');
+  const newBatchViolationsInput = document.getElementById('newBatchViolations');
+  const copyQuestionsFromSelect = document.getElementById('copyQuestionsFromSelect');
+
+  // Question Builder Modal & JSON Upload
+  const questionFileInput = document.getElementById('questionFileInput');
+  const uploadQuestionsJsonBtn = document.getElementById('uploadQuestionsJsonBtn');
+  const openAddQuestionBtn = document.getElementById('openAddQuestionBtn');
+  const addQuestionModal = document.getElementById('addQuestionModal');
+  const closeAddQuestionModalBtn = document.getElementById('closeAddQuestionModalBtn');
+  const cancelAddQuestionBtn = document.getElementById('cancelAddQuestionBtn');
+  const confirmAddQuestionBtn = document.getElementById('confirmAddQuestionBtn');
+
+  let activeBatchId = sessionStorage.getItem('forensic_active_batch_id') || 'default';
+  let batchesCache = [];
 
   // Master Exam Switch Elements
   const masterStatusBadge = document.getElementById('masterStatusBadge');
@@ -58,8 +85,8 @@ document.addEventListener('DOMContentLoaded', () => {
     toggleExamLiveBtn.addEventListener('click', async () => {
       const targetState = !isCurrentExamLive;
       const confirmMsg = targetState
-        ? 'Are you sure you want to START the examination? Students will now be allowed to log in and take their test.'
-        : 'Are you sure you want to CLOSE the examination? Student logins will be blocked.';
+        ? 'Are you sure you want to START the examination for this batch? Students will be allowed to log in.'
+        : 'Are you sure you want to CLOSE the examination for this batch? Student logins will be blocked.';
       if (!confirm(confirmMsg)) return;
 
       try {
@@ -69,12 +96,13 @@ document.addEventListener('DOMContentLoaded', () => {
             'Content-Type': 'application/json',
             'x-teacher-token': teacherToken
           },
-          body: JSON.stringify({ isExamLive: targetState })
+          body: JSON.stringify({ isExamLive: targetState, batchId: activeBatchId })
         });
         const data = await res.json();
         if (data.success) {
           alert(data.message);
           fetchLiveProgress();
+          loadBatches();
         } else {
           alert(`Error: ${data.message}`);
         }
@@ -179,7 +207,170 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  function startDashboard() {
+  async function loadBatches() {
+    if (!teacherToken) return;
+    try {
+      const res = await fetch('/api/teacher/batches', {
+        headers: { 'x-teacher-token': teacherToken }
+      });
+      const data = await res.json();
+      if (!data.success || !Array.isArray(data.batches)) return;
+
+      batchesCache = data.batches;
+      if (!batchesCache.some(b => b.batchId === activeBatchId) && batchesCache.length > 0) {
+        activeBatchId = batchesCache[0].batchId;
+        sessionStorage.setItem('forensic_active_batch_id', activeBatchId);
+      }
+
+      if (batchSelect) {
+        batchSelect.innerHTML = '';
+        batchesCache.forEach(b => {
+          const opt = document.createElement('option');
+          opt.value = b.batchId;
+          opt.textContent = `${b.batchName} (${b.studentCount} students • ${b.questionCount} Qs • ${b.isExamLive ? 'LIVE' : 'Closed'})`;
+          batchSelect.appendChild(opt);
+        });
+        batchSelect.value = activeBatchId;
+      }
+
+      if (copyQuestionsFromSelect) {
+        copyQuestionsFromSelect.innerHTML = '<option value="">Start with empty question bank</option>';
+        batchesCache.forEach(b => {
+          const opt = document.createElement('option');
+          opt.value = b.batchId;
+          opt.textContent = `Copy from "${b.batchName}" (${b.questionCount} questions)`;
+          copyQuestionsFromSelect.appendChild(opt);
+        });
+      }
+    } catch (err) {
+      console.warn('Batch load error:', err);
+    }
+  }
+
+  if (batchSelect) {
+    batchSelect.addEventListener('change', () => {
+      activeBatchId = batchSelect.value;
+      sessionStorage.setItem('forensic_active_batch_id', activeBatchId);
+      fetchLiveProgress();
+      loadQuestions();
+      loadSettings();
+    });
+  }
+
+  if (copyBatchLinkBtn) {
+    copyBatchLinkBtn.addEventListener('click', async () => {
+      const url = `${window.location.origin}/index.html?batch=${encodeURIComponent(activeBatchId)}`;
+      try {
+        await navigator.clipboard.writeText(url);
+        alert(`Student login link copied!\n\n${url}`);
+      } catch (e) {
+        prompt('Copy this direct student link:', url);
+      }
+    });
+  }
+
+  if (openCreateBatchBtn && createBatchModal) {
+    openCreateBatchBtn.addEventListener('click', () => {
+      loadBatches();
+      createBatchModal.style.display = 'flex';
+    });
+  }
+  const closeCreateModal = () => {
+    if (createBatchModal) createBatchModal.style.display = 'none';
+  };
+  if (closeCreateBatchModalBtn) closeCreateBatchModalBtn.addEventListener('click', closeCreateModal);
+  if (cancelCreateBatchBtn) cancelCreateBatchBtn.addEventListener('click', closeCreateModal);
+
+  if (confirmCreateBatchBtn) {
+    confirmCreateBatchBtn.addEventListener('click', async () => {
+      const batchName = newBatchNameInput.value.trim();
+      const examTitle = newBatchExamTitleInput.value.trim();
+      const durationMinutes = Number(newBatchDurationInput.value) || 60;
+      const violationLimit = Number(newBatchViolationsInput.value) || 3;
+      const copyQuestionsFromBatchId = copyQuestionsFromSelect ? copyQuestionsFromSelect.value : '';
+
+      if (!batchName || !examTitle) {
+        alert('Please enter both Batch Name and Exam Title.');
+        return;
+      }
+
+      confirmCreateBatchBtn.disabled = true;
+      confirmCreateBatchBtn.textContent = 'Creating...';
+
+      try {
+        const res = await fetch('/api/teacher/batches', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-teacher-token': teacherToken
+          },
+          body: JSON.stringify({
+            batchName,
+            examTitle,
+            durationMinutes,
+            violationLimit,
+            copyQuestionsFromBatchId
+          })
+        });
+        const data = await res.json();
+        if (data.success) {
+          activeBatchId = data.batch.batchId;
+          sessionStorage.setItem('forensic_active_batch_id', activeBatchId);
+          newBatchNameInput.value = '';
+          newBatchExamTitleInput.value = '';
+          closeCreateModal();
+          await loadBatches();
+          fetchLiveProgress();
+          loadQuestions();
+          loadSettings();
+          alert(data.message);
+        } else {
+          alert(`Error: ${data.message}`);
+        }
+      } catch (err) {
+        alert('Network error creating batch.');
+      } finally {
+        confirmCreateBatchBtn.disabled = false;
+        confirmCreateBatchBtn.textContent = 'Create Batch ➔';
+      }
+    });
+  }
+
+  if (deleteBatchBtn) {
+    deleteBatchBtn.addEventListener('click', async () => {
+      const current = batchesCache.find(b => b.batchId === activeBatchId);
+      const label = current ? current.batchName : activeBatchId;
+      if (!confirm(`⚠️ DELETE BATCH "${label}"?\n\nThis will permanently delete all students, questions, and submissions in this batch.`)) return;
+
+      try {
+        const res = await fetch('/api/teacher/batches/delete', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-teacher-token': teacherToken
+          },
+          body: JSON.stringify({ batchId: activeBatchId })
+        });
+        const data = await res.json();
+        if (data.success) {
+          activeBatchId = data.nextBatchId || 'default';
+          sessionStorage.setItem('forensic_active_batch_id', activeBatchId);
+          await loadBatches();
+          fetchLiveProgress();
+          loadQuestions();
+          loadSettings();
+          alert(data.message);
+        } else {
+          alert(`Error: ${data.message}`);
+        }
+      } catch (err) {
+        alert('Network error deleting batch.');
+      }
+    });
+  }
+
+  async function startDashboard() {
+    await loadBatches();
     fetchLiveProgress();
     loadQuestions();
     loadSettings();
@@ -193,7 +384,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!teacherToken) return;
 
     try {
-      const res = await fetch('/api/teacher/students', {
+      const res = await fetch(`/api/teacher/students?batchId=${encodeURIComponent(activeBatchId)}`, {
         headers: { 'x-teacher-token': teacherToken }
       });
       const data = await res.json();
@@ -318,7 +509,7 @@ document.addEventListener('DOMContentLoaded', () => {
           'Content-Type': 'application/json',
           'x-teacher-token': teacherToken
         },
-        body: JSON.stringify({ studentId })
+        body: JSON.stringify({ studentId, batchId: activeBatchId })
       });
       const data = await res.json();
       if (data.success) {
@@ -343,7 +534,7 @@ document.addEventListener('DOMContentLoaded', () => {
           'Content-Type': 'application/json',
           'x-teacher-token': teacherToken
         },
-        body: JSON.stringify({ studentId })
+        body: JSON.stringify({ studentId, batchId: activeBatchId })
       });
       const data = await res.json();
       if (data.success) {
@@ -368,7 +559,7 @@ document.addEventListener('DOMContentLoaded', () => {
           'Content-Type': 'application/json',
           'x-teacher-token': teacherToken
         },
-        body: JSON.stringify({ studentId })
+        body: JSON.stringify({ studentId, batchId: activeBatchId })
       });
       const data = await res.json();
       if (data.success) {
@@ -393,7 +584,7 @@ document.addEventListener('DOMContentLoaded', () => {
           'Content-Type': 'application/json',
           'x-teacher-token': teacherToken
         },
-        body: JSON.stringify({ studentId })
+        body: JSON.stringify({ studentId, batchId: activeBatchId })
       });
       const data = await res.json();
       if (data.success) {
@@ -426,7 +617,7 @@ document.addEventListener('DOMContentLoaded', () => {
           'Content-Type': 'application/json',
           'x-teacher-token': teacherToken
         },
-        body: JSON.stringify({ csvText, mode })
+        body: JSON.stringify({ csvText, mode, batchId: activeBatchId })
       });
 
       const data = await res.json();
@@ -460,17 +651,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // 3. Download Sheets
   downloadProgressSheetBtn.addEventListener('click', () => {
-    window.location.href = `/api/teacher/export-progress?token=${encodeURIComponent(teacherToken)}`;
+    window.location.href = `/api/teacher/export-progress?batchId=${encodeURIComponent(activeBatchId)}&token=${encodeURIComponent(teacherToken)}`;
   });
 
   downloadCredsBtnTop.addEventListener('click', () => {
-    window.location.href = `/api/teacher/students/export-credentials?token=${encodeURIComponent(teacherToken)}`;
+    window.location.href = `/api/teacher/students/export-credentials?batchId=${encodeURIComponent(activeBatchId)}&token=${encodeURIComponent(teacherToken)}`;
   });
 
   // 4. Question Bank
   async function loadQuestions() {
     try {
-      const res = await fetch('/api/teacher/questions', {
+      const res = await fetch(`/api/teacher/questions?batchId=${encodeURIComponent(activeBatchId)}`, {
         headers: { 'x-teacher-token': teacherToken }
       });
       const data = await res.json();
@@ -481,6 +672,92 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (err) {
       console.warn('Question load error:', err);
     }
+  }
+
+  if (uploadQuestionsJsonBtn && questionFileInput) {
+    uploadQuestionsJsonBtn.addEventListener('click', () => questionFileInput.click());
+    questionFileInput.addEventListener('change', (e) => {
+      if (e.target.files.length > 0) {
+        const reader = new FileReader();
+        reader.onload = (evt) => {
+          rawQuestionEditor.value = evt.target.result;
+          alert('JSON file loaded into editor. Click "Save Question Bank" to confirm.');
+        };
+        reader.readAsText(e.target.files[0]);
+      }
+    });
+  }
+
+  if (openAddQuestionBtn && addQuestionModal) {
+    openAddQuestionBtn.addEventListener('click', () => {
+      addQuestionModal.style.display = 'flex';
+    });
+  }
+  const closeAddQModal = () => {
+    if (addQuestionModal) addQuestionModal.style.display = 'none';
+  };
+  if (closeAddQuestionModalBtn) closeAddQuestionModalBtn.addEventListener('click', closeAddQModal);
+  if (cancelAddQuestionBtn) cancelAddQuestionBtn.addEventListener('click', closeAddQModal);
+
+  if (confirmAddQuestionBtn) {
+    confirmAddQuestionBtn.addEventListener('click', async () => {
+      const category = document.getElementById('newQCategory').value.trim() || 'General Forensics';
+      const question = document.getElementById('newQText').value.trim();
+      const optA = document.getElementById('newQOptA').value.trim();
+      const optB = document.getElementById('newQOptB').value.trim();
+      const optC = document.getElementById('newQOptC').value.trim();
+      const optD = document.getElementById('newQOptD').value.trim();
+      const correctOption = document.getElementById('newQCorrect').value;
+      const explanation = document.getElementById('newQExplanation').value.trim();
+
+      if (!question || !optA || !optB || !optC || !optD) {
+        alert('Please fill in the question text and all 4 options.');
+        return;
+      }
+
+      const newQ = {
+        id: `Q-${Date.now().toString().slice(-5)}`,
+        category,
+        question,
+        options: [
+          { id: 'A', text: optA },
+          { id: 'B', text: optB },
+          { id: 'C', text: optC },
+          { id: 'D', text: optD }
+        ],
+        correctOption,
+        explanation
+      };
+
+      try {
+        const res = await fetch('/api/teacher/questions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-teacher-token': teacherToken
+          },
+          body: JSON.stringify({ batchId: activeBatchId, questions: [newQ], mode: 'append' })
+        });
+        const data = await res.json();
+        if (data.success) {
+          document.getElementById('newQText').value = '';
+          document.getElementById('newQOptA').value = '';
+          document.getElementById('newQOptB').value = '';
+          document.getElementById('newQOptC').value = '';
+          document.getElementById('newQOptD').value = '';
+          document.getElementById('newQExplanation').value = '';
+          closeAddQModal();
+          loadQuestions();
+          loadBatches();
+          fetchLiveProgress();
+          alert('Question added!');
+        } else {
+          alert(`Error: ${data.message}`);
+        }
+      } catch (err) {
+        alert('Failed to add question.');
+      }
+    });
   }
 
   saveQuestionsBtn.addEventListener('click', async () => {
@@ -499,12 +776,14 @@ document.addEventListener('DOMContentLoaded', () => {
           'Content-Type': 'application/json',
           'x-teacher-token': teacherToken
         },
-        body: JSON.stringify({ questions: parsed, mode: 'replace' })
+        body: JSON.stringify({ batchId: activeBatchId, questions: parsed, mode: 'replace' })
       });
       const data = await res.json();
       if (data.success) {
         alert(data.message);
         loadQuestions();
+        loadBatches();
+        fetchLiveProgress();
       } else {
         alert(`Error: ${data.message}`);
       }
@@ -516,13 +795,13 @@ document.addEventListener('DOMContentLoaded', () => {
   // 5. Settings
   async function loadSettings() {
     try {
-      const res = await fetch('/api/quiz/info');
+      const res = await fetch(`/api/quiz/info?batchId=${encodeURIComponent(activeBatchId)}`);
       const data = await res.json();
       if (data.success) {
+        if (cfgBatchName) cfgBatchName.value = data.batchName || '';
         cfgTitle.value = data.examTitle;
         cfgDuration.value = data.durationMinutes;
         cfgViolations.value = data.violationLimit;
-        cfgPassMark.value = data.passingScorePercent;
       }
     } catch (err) {
       console.warn('Settings load error:', err);
@@ -531,10 +810,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   saveSettingsBtn.addEventListener('click', async () => {
     const payload = {
+      batchId: activeBatchId,
+      batchName: cfgBatchName ? cfgBatchName.value.trim() : undefined,
       examTitle: cfgTitle.value.trim(),
       durationMinutes: Number(cfgDuration.value),
-      violationLimit: Number(cfgViolations.value),
-      passingScorePercent: Number(cfgPassMark.value)
+      violationLimit: Number(cfgViolations.value)
     };
     if (cfgPasscode.value.trim()) {
       payload.teacherPasscode = cfgPasscode.value.trim();
@@ -551,7 +831,8 @@ document.addEventListener('DOMContentLoaded', () => {
       });
       const data = await res.json();
       if (data.success) {
-        alert('Settings updated successfully!');
+        alert(data.message || 'Settings updated successfully!');
+        loadBatches();
       } else {
         alert(`Error: ${data.message}`);
       }

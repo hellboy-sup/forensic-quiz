@@ -18,6 +18,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const questions = session.questions || [];
   const student = session.student;
   const sessionId = session.sessionId;
+  const batchId = session.batchId || 'default';
 
   // DOM Elements
   const examTitleEl = document.getElementById('examTitle');
@@ -119,13 +120,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     fetch('/api/student/confirm-reload', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ studentId: student.studentId })
+      body: JSON.stringify({ studentId: student.studentId, batchId })
     });
   } catch (e) {}
 
   // Real-Time Server Session Check on Page Load
   try {
-    const statusRes = await fetch(`/api/student/status?studentId=${encodeURIComponent(student.studentId)}`);
+    const statusRes = await fetch(`/api/student/status?studentId=${encodeURIComponent(student.studentId)}&batchId=${encodeURIComponent(batchId)}`);
     const statusData = await statusRes.json();
     if (statusData.success) {
       if (statusData.locked || statusData.status === 'LOCKED') {
@@ -188,6 +189,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Proctoring Shield
   const shield = new window.ProctoringShield({
     studentId: student.studentId,
+    batchId,
     sessionId: sessionId,
     violationLimit: session.violationLimit || 3,
     getStateCallback: () => ({
@@ -243,7 +245,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  shield.setSession(student.studentId, sessionId, session.violationLimit || 3);
+  shield.setSession(student.studentId, sessionId, session.violationLimit || 3, batchId);
 
   // Periodic Server Progress Sync
   async function syncProgress() {
@@ -254,6 +256,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           studentId: student.studentId,
+          batchId,
           currentAnswers: Object.fromEntries(userAnswers),
           flaggedQuestions: Array.from(flaggedQuestions),
           currentIndex,
@@ -535,6 +538,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           studentId: student.studentId,
+          batchId,
           answers: Object.fromEntries(userAnswers)
         })
       });

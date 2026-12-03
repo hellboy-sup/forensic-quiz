@@ -128,6 +128,36 @@
   <!-- MAIN WORKSPACE -->
   <main class="admin-container">
 
+    <!-- BATCH & TEST SELECTOR BAR -->
+    <div class="hud-panel"
+      style="padding:16px 20px; margin-bottom:16px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:14px; border-left:4px solid var(--accent-primary);">
+      <div style="flex:1; min-width:260px;">
+        <div
+          style="font-size:0.75rem; font-weight:700; text-transform:uppercase; color:var(--text-muted); margin-bottom:6px;">
+          ACTIVE BATCH / EXAMINATION
+        </div>
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <select id="batchSelect" class="form-control" style="max-width:380px; font-weight:600;">
+            <option value="default">Loading batches...</option>
+          </select>
+          <button type="button" id="copyBatchLinkBtn" class="btn btn-secondary"
+            style="font-size:0.8rem; padding:8px 14px;" title="Copy direct login link for this batch">
+            🔗 Copy Student Link
+          </button>
+        </div>
+      </div>
+      <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        <button type="button" id="openCreateBatchBtn" class="btn btn-primary"
+          style="padding:10px 18px; font-size:0.85rem; font-weight:700;">
+          ➕ Create New Batch / Test
+        </button>
+        <button type="button" id="deleteBatchBtn" class="btn btn-secondary"
+          style="padding:10px 14px; font-size:0.82rem; color:#b91c1c; border-color:#fecaca;">
+          🗑️ Delete Batch
+        </button>
+      </div>
+    </div>
+
     <!-- MASTER EXAM CONTROL BAR -->
     <div class="hud-panel"
       style="padding:16px 20px; margin-bottom:20px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:14px;">
@@ -277,7 +307,12 @@
             <p class="text-muted" style="font-size:0.8rem;">Answer keys are stored strictly on the server and never sent
               to students.</p>
           </div>
-          <button id="saveQuestionsBtn" class="btn btn-primary" style="font-size:0.82rem;">Save Question Bank ➔</button>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <input type="file" id="questionFileInput" accept=".json" style="display:none;">
+            <button type="button" id="openAddQuestionBtn" class="btn btn-secondary" style="font-size:0.82rem;">➕ Add Question</button>
+            <button type="button" id="uploadQuestionsJsonBtn" class="btn btn-secondary" style="font-size:0.82rem;">📤 Upload JSON</button>
+            <button type="button" id="saveQuestionsBtn" class="btn btn-primary" style="font-size:0.82rem;">Save Question Bank ➔</button>
+          </div>
         </div>
 
         <textarea id="rawQuestionEditor" class="json-textarea" spellcheck="false" style="height:320px;"></textarea>
@@ -287,9 +322,14 @@
     <!-- TAB 4: SETTINGS -->
     <section class="tab-pane" id="settingsTab">
       <div class="hud-panel" style="max-width:600px; padding:24px;">
-        <h3 style="font-size:1.1rem; margin-bottom:18px;">Assessment Parameters</h3>
+        <h3 style="font-size:1.1rem; margin-bottom:18px;">Assessment Parameters (Selected Batch)</h3>
 
         <form id="settingsForm" onsubmit="return false;">
+          <div class="form-group">
+            <label class="form-label">Batch Name</label>
+            <input type="text" id="cfgBatchName" class="form-control" required>
+          </div>
+
           <div class="form-group">
             <label class="form-label">Exam Title</label>
             <input type="text" id="cfgTitle" class="form-control" required>
@@ -319,6 +359,107 @@
     </section>
 
   </main>
+
+  <!-- CREATE NEW BATCH MODAL -->
+  <div class="modal-backdrop" id="createBatchModal" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.55); z-index:9999; align-items:center; justify-content:center; padding:16px;">
+    <div class="hud-panel" style="max-width:480px; width:100%; padding:24px; background:#fff;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+        <h3 style="font-size:1.15rem;">Create New Batch / Test</h3>
+        <button type="button" id="closeCreateBatchModalBtn" class="btn btn-secondary" style="padding:4px 10px; min-height:28px;">✕</button>
+      </div>
+
+      <form id="createBatchForm" onsubmit="return false;">
+        <div class="form-group">
+          <label class="form-label">Batch Name *</label>
+          <input type="text" id="newBatchName" class="form-control" placeholder="e.g., MSc Forensic Batch B (2026)" required>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Exam / Test Title *</label>
+          <input type="text" id="newBatchExamTitle" class="form-control" placeholder="e.g., Forensic Toxicology Mid-Term" required>
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+          <div class="form-group">
+            <label class="form-label">Duration (Minutes)</label>
+            <input type="number" id="newBatchDuration" class="form-control" value="60" min="1" max="180" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Max Violations</label>
+            <input type="number" id="newBatchViolations" class="form-control" value="3" min="1" max="10" required>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Question Bank Source</label>
+          <select id="copyQuestionsFromSelect" class="form-control">
+            <option value="">Start with empty question bank</option>
+          </select>
+        </div>
+
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
+          <button type="button" id="cancelCreateBatchBtn" class="btn btn-secondary">Cancel</button>
+          <button type="button" id="confirmCreateBatchBtn" class="btn btn-primary">Create Batch ➔</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ADD SINGLE QUESTION MODAL -->
+  <div class="modal-backdrop" id="addQuestionModal" style="display:none; position:fixed; inset:0; background:rgba(15,23,42,0.55); z-index:9999; align-items:center; justify-content:center; padding:16px;">
+    <div class="hud-panel" style="max-width:560px; width:100%; max-height:90vh; overflow-y:auto; padding:24px; background:#fff;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
+        <h3 style="font-size:1.15rem;">Add Question to Current Batch</h3>
+        <button type="button" id="closeAddQuestionModalBtn" class="btn btn-secondary" style="padding:4px 10px; min-height:28px;">✕</button>
+      </div>
+
+      <form id="addQuestionForm" onsubmit="return false;">
+        <div class="form-group">
+          <label class="form-label">Category</label>
+          <input type="text" id="newQCategory" class="form-control" value="General Forensics">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Question Text *</label>
+          <textarea id="newQText" class="form-control" rows="3" placeholder="Enter question..." required></textarea>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+          <div class="form-group">
+            <label class="form-label">Option A *</label>
+            <input type="text" id="newQOptA" class="form-control" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Option B *</label>
+            <input type="text" id="newQOptB" class="form-control" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Option C *</label>
+            <input type="text" id="newQOptC" class="form-control" required>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Option D *</label>
+            <input type="text" id="newQOptD" class="form-control" required>
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Correct Option *</label>
+          <select id="newQCorrect" class="form-control">
+            <option value="A">Option A</option>
+            <option value="B">Option B</option>
+            <option value="C">Option C</option>
+            <option value="D">Option D</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Explanation (Optional)</label>
+          <input type="text" id="newQExplanation" class="form-control" placeholder="Brief explanation shown after submission">
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:16px;">
+          <button type="button" id="cancelAddQuestionBtn" class="btn btn-secondary">Cancel</button>
+          <button type="button" id="confirmAddQuestionBtn" class="btn btn-primary">Add Question ➔</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
   <script src="/js/teacher.js"></script>
 </body>

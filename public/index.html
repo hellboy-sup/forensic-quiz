@@ -109,6 +109,13 @@
       <!-- Student Login Form -->
       <form id="studentLoginForm" onsubmit="return false;">
         <div class="form-group">
+          <label class="form-label" for="batchSelect">Select Batch / Examination *</label>
+          <select id="batchSelect" class="form-control" required>
+            <option value="">Loading batches...</option>
+          </select>
+        </div>
+
+        <div class="form-group">
           <label class="form-label" for="studentId">Candidate Roll No / Student ID *</label>
           <input type="text" id="studentId" class="form-control" placeholder="Enter Roll Number" required
             autocomplete="username">
@@ -147,30 +154,62 @@
     document.addEventListener('DOMContentLoaded', async () => {
       const alertBox = document.getElementById('alertBox');
       const loginBtn = document.getElementById('loginBtn');
+      const batchSelect = document.getElementById('batchSelect');
       const studentIdInput = document.getElementById('studentId');
       const passwordInput = document.getElementById('studentPassword');
 
-      // Fetch metadata
-      try {
-        const res = await fetch('/api/quiz/info');
-        const data = await res.json();
-        if (data.success) {
-          if (data.examTitle) document.getElementById('examTitleHead').textContent = data.examTitle;
-          if (data.organization) document.getElementById('orgName').textContent = data.organization;
-          if (data.durationMinutes) document.getElementById('durationMinutesText').textContent = data.durationMinutes;
+      let availableBatches = [];
 
-          const liveBanner = document.getElementById('examLiveStatusBanner');
-          if (data.isExamLive) {
-            liveBanner.style.cssText = 'background:#ecfdf5; border:1.5px solid #a7f3d0; color:#047857;';
-            liveBanner.innerHTML = '🟢 EXAMINATION IS LIVE • Logins are permitted';
-          } else {
-            liveBanner.style.cssText = 'background:#fffbeb; border:1.5px solid #fde68a; color:#b45309;';
-            liveBanner.innerHTML = '⏸️ EXAM NOT STARTED • Waiting for instructor to open exam';
+      function updateSelectedBatchUI(batch) {
+        if (!batch) return;
+        document.getElementById('examTitleHead').textContent = batch.examTitle || 'Questioned Document Examination';
+        document.getElementById('orgName').textContent = batch.organization || 'Department of Forensic Science';
+        document.getElementById('durationMinutesText').textContent = batch.durationMinutes || 60;
+
+        const liveBanner = document.getElementById('examLiveStatusBanner');
+        if (batch.isExamLive) {
+          liveBanner.style.cssText = 'background:#ecfdf5; border:1.5px solid #a7f3d0; color:#047857;';
+          liveBanner.innerHTML = '🟢 EXAMINATION IS LIVE • Logins are permitted';
+        } else {
+          liveBanner.style.cssText = 'background:#fffbeb; border:1.5px solid #fde68a; color:#b45309;';
+          liveBanner.innerHTML = '⏸️ EXAM NOT STARTED • Waiting for instructor to open exam';
+        }
+      }
+
+      // Fetch available batches
+      try {
+        const res = await fetch('/api/batches/public');
+        const data = await res.json();
+        if (data.success && Array.isArray(data.batches) && data.batches.length > 0) {
+          availableBatches = data.batches;
+          batchSelect.innerHTML = '';
+          data.batches.forEach(b => {
+            const opt = document.createElement('option');
+            opt.value = b.batchId;
+            opt.textContent = `${b.batchName} — ${b.examTitle} (${b.isExamLive ? 'LIVE' : 'Closed'})`;
+            batchSelect.appendChild(opt);
+          });
+
+          // Check URL ?batch= parameter
+          const urlParams = new URLSearchParams(window.location.search);
+          const preselect = urlParams.get('batch');
+          if (preselect && availableBatches.some(b => b.batchId.toLowerCase() === preselect.toLowerCase())) {
+            const matched = availableBatches.find(b => b.batchId.toLowerCase() === preselect.toLowerCase());
+            batchSelect.value = matched.batchId;
           }
+
+          const current = availableBatches.find(b => b.batchId === batchSelect.value) || availableBatches[0];
+          updateSelectedBatchUI(current);
         }
       } catch (err) {
-        console.error('Info fetch error:', err);
+        console.error('Batches fetch error:', err);
       }
+
+      batchSelect.addEventListener('change', () => {
+        const selected = availableBatches.find(b => b.batchId === batchSelect.value);
+        updateSelectedBatchUI(selected);
+        alertBox.style.display = 'none';
+      });
 
       function showAlert(msg, isWarning = false) {
         alertBox.textContent = msg;
@@ -179,9 +218,14 @@
       }
 
       async function handleLogin() {
+        const batchId = batchSelect.value;
         const studentId = studentIdInput.value.trim();
         const password = passwordInput.value.trim();
 
+        if (!batchId) {
+          showAlert('Please select your Batch / Examination.');
+          return;
+        }
         if (!studentId || !password) {
           showAlert('Please enter both your Roll Number / Student ID and Password (Enrollment No).');
           return;
@@ -195,7 +239,7 @@
           const res = await fetch('/api/student/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ studentId, password })
+            body: JSON.stringify({ batchId, studentId, password })
           });
 
           const data = await res.json();

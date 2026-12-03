@@ -26,6 +26,7 @@ const QUESTIONS_FILE = path.join(DATA_DIR, 'questions.json');
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const SUBMISSIONS_FILE = path.join(DATA_DIR, 'submissions.json');
 const STUDENTS_FILE = path.join(DATA_DIR, 'students.json');
+const BATCHES_FILE = path.join(DATA_DIR, 'batches.json');
 
 // Ensure directory and files exist
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -103,6 +104,51 @@ function writeJSON(file, data) {
     console.error(`Error writing ${file}:`, err);
     return false;
   }
+}
+
+// Initialize Multi-Batch Registry (Migrates existing default data seamlessly)
+function ensureBatchesInitialized() {
+  let batches = readJSON(BATCHES_FILE, null);
+  if (!Array.isArray(batches) || batches.length === 0) {
+    const config = readJSON(CONFIG_FILE, {});
+    const students = readJSON(STUDENTS_FILE, []);
+    const questions = readJSON(QUESTIONS_FILE, []);
+    const submissions = readJSON(SUBMISSIONS_FILE, []);
+    batches = [{
+      batchId: 'default',
+      batchName: 'Default Batch (Questioned Documents)',
+      examTitle: config.examTitle || 'QUESTIONED DOCUMENT EXAMINATION',
+      examCode: config.examCode || '',
+      organization: config.organization || 'DEPARTMENT OF FORENSIC SCIENCE',
+      durationMinutes: Number(config.durationMinutes) || 60,
+      violationLimit: Number(config.violationLimit) || 3,
+      randomizeQuestions: config.randomizeQuestions !== false,
+      randomizeOptions: config.randomizeOptions !== false,
+      isExamLive: config.isExamLive === true,
+      createdAt: new Date().toISOString(),
+      students: Array.isArray(students) ? students : [],
+      questions: Array.isArray(questions) ? questions : [],
+      submissions: Array.isArray(submissions) ? submissions : []
+    }];
+    writeJSON(BATCHES_FILE, batches);
+  }
+  return batches;
+}
+
+ensureBatchesInitialized();
+
+function getBatchContext(batchId) {
+  const batches = ensureBatchesInitialized();
+  if (!batchId) {
+    return { batches, batch: batches[0] };
+  }
+  const cleanBatchId = String(batchId).trim().toLowerCase();
+  const batch = batches.find(b => b.batchId.toLowerCase() === cleanBatchId);
+  return { batches, batch: batch || null };
+}
+
+function getDisconnectKey(batchId, studentId) {
+  return `${String(batchId || 'default').trim().toLowerCase()}::${String(studentId || '').trim().toLowerCase()}`;
 }
 
 // Helper: Generate Secure System Password (e.g., QD-8391-X)
@@ -248,20 +294,25 @@ const activeStudentSessions = new Map();
 
 // Student Login
 app.post('/api/student/login', (req, res) => {
-  const { studentId, password } = req.body;
+  const { studentId, password, batchId } = req.body;
 
   if (!studentId || !password) {
     return res.status(400).json({ success: false, message: 'Student ID and Password are required.' });
   }
 
+  const { batches, batch } = getBatchContext(batchId);
+  if (!batch) {
+    return res.status(404).json({ success: false, message: 'Selected examination batch not found.' });
+  }
+
   const cleanId = studentId.trim();
   const cleanPass = password.trim();
 
-  const students = readJSON(STUDENTS_FILE, []);
+  const students = batch.students || [];
   const student = students.find(s => s.studentId.toLowerCase() === cleanId.toLowerCase());
 
   if (!student) {
-    return res.status(404).json({ success: false, message: 'Student ID / Enrollment Number not found in exam roll.' });
+    return res.status(404).json({ success: false, message: `Student ID / Enrollment Number not found in "${batch.batchName}".` });
   }
 
   // Password is same as enrollment / student ID
@@ -291,10 +342,8 @@ app.post('/api/student/login', (req, res) => {
     });
   }
 
-  const config = readJSON(CONFIG_FILE, {});
-
   // 3. Teacher Master Control: Students cannot log in if teacher has not started the exam
-  if (config.isExamLive === false) {
+  if (batch.isExamLive === false) {
     return res.status(403).json({
       success: false,
       status: 'EXAM_NOT_STARTED',
@@ -302,28 +351,35 @@ app.post('/api/student/login', (req, res) => {
     });
   }
 
-  const questions = readJSON(QUESTIONS_FILE, []);
-  const durationMinutes = Number(config.durationMinutes) || 60;
+  const questions = batch.questions || [];
+  if (questions.length === 0) {
+    return res.status(400).json({
+      success: false,
+      message: 'No questions have been configured for this batch yet. Please inform your instructor.'
+    });
+  }
+
+  const durationMinutes = Number(batch.durationMinutes) || 60;
   const totalSeconds = durationMinutes * 60;
 
   // Prepare questions: Randomize/Shuffle uniquely for each student
   let candidateQuestions = questions;
   if (!student.assignedQuestionIds || student.assignedQuestionIds.length === 0) {
-    candidateQuestions = shuffleArray(questions);
+    candidateQuestions = batch.randomizeQuestions !== false ? shuffleArray(questions) : [...questions];
     student.assignedQuestionIds = candidateQuestions.map(q => q.id);
   } else {
     // Rehydrate using student's persistent shuffled order
     const qMap = new Map(questions.map(q => [q.id, q]));
     candidateQuestions = student.assignedQuestionIds.map(id => qMap.get(id)).filter(Boolean);
     if (candidateQuestions.length === 0) {
-      candidateQuestions = shuffleArray(questions);
+      candidateQuestions = batch.randomizeQuestions !== false ? shuffleArray(questions) : [...questions];
       student.assignedQuestionIds = candidateQuestions.map(q => q.id);
     }
   }
 
   const sanitizedQuestions = candidateQuestions.map((q, idx) => {
     let options = q.options;
-    if (config.randomizeOptions !== false) {
+    if (batch.randomizeOptions !== false) {
       options = shuffleArray(options);
     }
     return {
@@ -350,7 +406,7 @@ app.post('/api/student/login', (req, res) => {
     student.currentIndex = 0;
     student.violations = [];
     currentRemaining = totalSeconds;
-    writeJSON(STUDENTS_FILE, students);
+    writeJSON(BATCHES_FILE, batches);
   } else {
     // Resuming existing in-progress session
     if (!student.examEndTime && student.startedAt) {
@@ -364,12 +420,13 @@ app.post('/api/student/login', (req, res) => {
       currentRemaining = calculatedRemaining;
     }
     student.remainingSeconds = currentRemaining;
-    writeJSON(STUDENTS_FILE, students);
+    writeJSON(BATCHES_FILE, batches);
   }
 
   // Active session tracking
-  activeStudentSessions.set(student.studentId, {
+  activeStudentSessions.set(getDisconnectKey(batch.batchId, student.studentId), {
     sessionId,
+    batchId: batch.batchId,
     studentId: student.studentId,
     ip: getClientIP(req),
     lastHeartbeat: now
@@ -378,12 +435,14 @@ app.post('/api/student/login', (req, res) => {
   res.json({
     success: true,
     sessionId,
+    batchId: batch.batchId,
+    batchName: batch.batchName,
     student: {
       studentId: student.studentId,
       name: student.name
     },
-    examTitle: config.examTitle,
-    examCode: config.examCode,
+    examTitle: batch.examTitle,
+    examCode: batch.examCode,
     durationMinutes,
     startedAt: student.startedAt,
     examEndTime: student.examEndTime,
@@ -391,19 +450,21 @@ app.post('/api/student/login', (req, res) => {
     currentAnswers: student.currentAnswers || {},
     flaggedQuestions: student.flaggedQuestions || [],
     currentIndex: student.currentIndex || 0,
-    violationLimit: config.violationLimit || 3,
+    violationLimit: batch.violationLimit || 3,
     questions: sanitizedQuestions
   });
 });
 
 // Periodic Progress Sync (Auto-saves answers & remaining time seamlessly)
 app.post('/api/student/sync', (req, res) => {
-  const { studentId, currentAnswers, currentIndex, remainingSeconds, flaggedQuestions } = req.body;
+  const { studentId, batchId, currentAnswers, currentIndex, remainingSeconds, flaggedQuestions } = req.body;
 
   if (!studentId) return res.status(400).json({ success: false });
 
-  const students = readJSON(STUDENTS_FILE, []);
-  const student = students.find(s => s.studentId.toLowerCase() === studentId.trim().toLowerCase());
+  const { batches, batch } = getBatchContext(batchId);
+  if (!batch) return res.status(404).json({ success: false, message: 'Batch not found.' });
+
+  const student = (batch.students || []).find(s => s.studentId.toLowerCase() === studentId.trim().toLowerCase());
 
   if (student) {
     if (student.status === 'LOCKED') {
@@ -420,7 +481,7 @@ app.post('/api/student/sync', (req, res) => {
       if (currentIndex !== undefined) student.currentIndex = currentIndex;
       if (typeof remainingSeconds === 'number') student.remainingSeconds = remainingSeconds;
       student.lastActive = new Date().toISOString();
-      writeJSON(STUDENTS_FILE, students);
+      writeJSON(BATCHES_FILE, batches);
     }
   }
 
@@ -428,18 +489,17 @@ app.post('/api/student/sync', (req, res) => {
 });
 
 // Real-Time Student Session State Verification (Checked on exam load)
-const pendingDisconnects = new Map(); // studentId -> timeout
+const pendingDisconnects = new Map(); // batchId::studentId -> timeout
 
 app.post('/api/student/confirm-reload', (req, res) => {
-  const { studentId } = req.body;
+  const { studentId, batchId } = req.body;
   if (studentId) {
-    const cleanId = studentId.trim();
-    for (const [key, timer] of pendingDisconnects.entries()) {
-      if (key.toLowerCase() === cleanId.toLowerCase()) {
-        clearTimeout(timer);
-        pendingDisconnects.delete(key);
-        console.log(`[EXAM RELOAD] Student ${cleanId} reloaded page. Grace timer cancelled, session active.`);
-      }
+    const key = getDisconnectKey(batchId, studentId);
+    const timer = pendingDisconnects.get(key);
+    if (timer) {
+      clearTimeout(timer);
+      pendingDisconnects.delete(key);
+      console.log(`[EXAM RELOAD] Student ${studentId} (Batch: ${batchId || 'default'}) reloaded page. Grace timer cancelled, session active.`);
     }
   }
   res.json({ success: true, reloaded: true });
@@ -447,23 +507,24 @@ app.post('/api/student/confirm-reload', (req, res) => {
 
 app.get('/api/student/status', (req, res) => {
   const studentId = (req.query.studentId || '').trim();
+  const batchId = (req.query.batchId || '').trim();
   if (!studentId) return res.status(400).json({ success: false, message: 'Student ID required.' });
 
   // Cancel any pending disconnect timer since client is actively communicating
-  for (const [key, timer] of pendingDisconnects.entries()) {
-    if (key.toLowerCase() === studentId.toLowerCase()) {
-      clearTimeout(timer);
-      pendingDisconnects.delete(key);
-    }
+  const dKey = getDisconnectKey(batchId, studentId);
+  if (pendingDisconnects.has(dKey)) {
+    clearTimeout(pendingDisconnects.get(dKey));
+    pendingDisconnects.delete(dKey);
   }
 
-  const students = readJSON(STUDENTS_FILE, []);
-  const student = students.find(s => s.studentId.toLowerCase() === studentId.toLowerCase());
+  const { batches, batch } = getBatchContext(batchId);
+  if (!batch) return res.status(404).json({ success: false, message: 'Batch not found.' });
+
+  const student = (batch.students || []).find(s => s.studentId.toLowerCase() === studentId.toLowerCase());
 
   if (!student) return res.status(404).json({ success: false, message: 'Student not found.' });
 
-  const config = readJSON(CONFIG_FILE, {});
-  const durationMinutes = Number(config.durationMinutes) || 60;
+  const durationMinutes = Number(batch.durationMinutes) || 60;
   const totalSeconds = durationMinutes * 60;
   const totalMs = totalSeconds * 1000;
   const now = Date.now();
@@ -482,7 +543,7 @@ app.get('/api/student/status', (req, res) => {
       remainingSeconds = calculated;
     }
     student.remainingSeconds = remainingSeconds;
-    writeJSON(STUDENTS_FILE, students);
+    writeJSON(BATCHES_FILE, batches);
   }
 
   res.json({
@@ -501,12 +562,14 @@ app.get('/api/student/status', (req, res) => {
 
 // Disconnect Check Trigger (Distinguishes browser refresh vs window closed)
 function handleDisconnectCheck(req, res) {
-  const { studentId, reason, currentAnswers, currentIndex, remainingSeconds, flaggedQuestions } = req.body;
+  const { studentId, batchId, reason, currentAnswers, currentIndex, remainingSeconds, flaggedQuestions } = req.body;
 
   if (!studentId) return res.status(400).json({ success: false });
 
-  const students = readJSON(STUDENTS_FILE, []);
-  const student = students.find(s => s.studentId.toLowerCase() === studentId.trim().toLowerCase());
+  const { batches, batch } = getBatchContext(batchId);
+  if (!batch) return res.status(404).json({ success: false });
+
+  const student = (batch.students || []).find(s => s.studentId.toLowerCase() === studentId.trim().toLowerCase());
 
   if (student && student.status === 'IN_PROGRESS') {
     if (currentAnswers) student.currentAnswers = currentAnswers;
@@ -518,47 +581,47 @@ function handleDisconnectCheck(req, res) {
     } else if (student.examEndTime) {
       student.remainingSeconds = Math.max(0, Math.floor((new Date(student.examEndTime).getTime() - Date.now()) / 1000));
     } else if (student.startedAt) {
-      const config = readJSON(CONFIG_FILE, {});
-      const totalSeconds = (Number(config.durationMinutes) || 60) * 60;
+      const totalSeconds = (Number(batch.durationMinutes) || 60) * 60;
       const elapsed = Math.floor((Date.now() - new Date(student.startedAt).getTime()) / 1000);
       student.remainingSeconds = Math.max(0, totalSeconds - elapsed);
     }
 
     student.lastActive = new Date().toISOString();
-    writeJSON(STUDENTS_FILE, students);
+    writeJSON(BATCHES_FILE, batches);
 
     // Cancel existing timer if any
-    const cleanId = student.studentId.toLowerCase();
-    for (const [key, timer] of pendingDisconnects.entries()) {
-      if (key.toLowerCase() === cleanId) {
-        clearTimeout(timer);
-        pendingDisconnects.delete(key);
-      }
+    const dKey = getDisconnectKey(batch.batchId, student.studentId);
+    if (pendingDisconnects.has(dKey)) {
+      clearTimeout(pendingDisconnects.get(dKey));
+      pendingDisconnects.delete(dKey);
     }
 
+    const cleanBatchId = batch.batchId;
+    const cleanId = student.studentId.toLowerCase();
+
     // 6-Second Grace Window:
-    // If student refreshes, exam.html reconnects within ~1s and cancels this timer.
-    // If student closed the tab/window, no reload occurs: lock candidate after 6s!
     const timer = setTimeout(() => {
-      const currentList = readJSON(STUDENTS_FILE, []);
-      const target = currentList.find(s => s.studentId.toLowerCase() === cleanId);
-      if (target && target.status === 'IN_PROGRESS') {
-        target.status = 'LOCKED';
-        target.lockReason = 'Browser window or tab was closed';
-        target.lockedAt = new Date().toISOString();
-        if (!target.violations) target.violations = [];
-        target.violations.push({
-          type: 'BROWSER_WINDOW_CLOSED',
-          details: 'Candidate closed the examination browser window or tab.',
-          timestamp: new Date().toISOString()
-        });
-        writeJSON(STUDENTS_FILE, currentList);
-        console.log(`[EXAM LOCKOUT] Student ${target.name} (${target.studentId}) LOCKED: Browser window was closed (grace period expired).`);
+      const { batches: curBatches, batch: curBatch } = getBatchContext(cleanBatchId);
+      if (curBatch) {
+        const target = (curBatch.students || []).find(s => s.studentId.toLowerCase() === cleanId);
+        if (target && target.status === 'IN_PROGRESS') {
+          target.status = 'LOCKED';
+          target.lockReason = 'Browser window or tab was closed';
+          target.lockedAt = new Date().toISOString();
+          if (!target.violations) target.violations = [];
+          target.violations.push({
+            type: 'BROWSER_WINDOW_CLOSED',
+            details: 'Candidate closed the examination browser window or tab.',
+            timestamp: new Date().toISOString()
+          });
+          writeJSON(BATCHES_FILE, curBatches);
+          console.log(`[EXAM LOCKOUT] Student ${target.name} (${target.studentId}) in batch ${cleanBatchId} LOCKED: Browser window was closed.`);
+        }
       }
-      pendingDisconnects.delete(student.studentId);
+      pendingDisconnects.delete(dKey);
     }, 6000);
 
-    pendingDisconnects.set(student.studentId, timer);
+    pendingDisconnects.set(dKey, timer);
   }
 
   res.json({ success: true, pending: true });
@@ -569,17 +632,18 @@ app.post('/api/student/lock', handleDisconnectCheck);
 
 // Security Violation Logged
 app.post('/api/student/violation', (req, res) => {
-  const { studentId, type, details } = req.body;
+  const { studentId, batchId, type, details } = req.body;
 
   if (!studentId) return res.status(400).json({ success: false });
 
-  const students = readJSON(STUDENTS_FILE, []);
-  const student = students.find(s => s.studentId.toLowerCase() === studentId.trim().toLowerCase());
+  const { batches, batch } = getBatchContext(batchId);
+  if (!batch) return res.status(404).json({ success: false });
+
+  const student = (batch.students || []).find(s => s.studentId.toLowerCase() === studentId.trim().toLowerCase());
 
   if (!student) return res.status(404).json({ success: false });
 
-  const config = readJSON(CONFIG_FILE, {});
-  const maxViolations = Number(config.violationLimit) || 3;
+  const maxViolations = Number(batch.violationLimit) || 3;
 
   if (!student.violations) student.violations = [];
   student.violations.push({
@@ -601,7 +665,7 @@ app.post('/api/student/violation', (req, res) => {
     isLocked = true;
   }
 
-  writeJSON(STUDENTS_FILE, students);
+  writeJSON(BATCHES_FILE, batches);
 
   res.json({
     success: true,
@@ -614,12 +678,14 @@ app.post('/api/student/violation', (req, res) => {
 
 // Student Final Submission
 app.post('/api/student/submit', (req, res) => {
-  const { studentId, answers } = req.body;
+  const { studentId, batchId, answers } = req.body;
 
   if (!studentId) return res.status(400).json({ success: false, message: 'Student ID required.' });
 
-  const students = readJSON(STUDENTS_FILE, []);
-  const student = students.find(s => s.studentId.toLowerCase() === studentId.trim().toLowerCase());
+  const { batches, batch } = getBatchContext(batchId);
+  if (!batch) return res.status(404).json({ success: false, message: 'Batch not found.' });
+
+  const student = (batch.students || []).find(s => s.studentId.toLowerCase() === studentId.trim().toLowerCase());
 
   if (!student) return res.status(404).json({ success: false, message: 'Student not found.' });
 
@@ -637,8 +703,7 @@ app.post('/api/student/submit', (req, res) => {
   }
 
   const now = Date.now();
-  const config = readJSON(CONFIG_FILE, {});
-  const questions = readJSON(QUESTIONS_FILE, []);
+  const questions = batch.questions || [];
   const studentAnswersMap = new Map();
 
   if (answers && typeof answers === 'object') {
@@ -675,7 +740,7 @@ app.post('/api/student/submit', (req, res) => {
   });
 
   // Cryptographic Chain of Custody SHA-256 seal
-  const hashPayload = `${student.studentId}:${student.name}:${score}:${total}:${student.startedAt}:${now}`;
+  const hashPayload = `${batch.batchId}:${student.studentId}:${student.name}:${score}:${total}:${student.startedAt}:${now}`;
   const verificationHash = crypto.createHash('sha256').update(hashPayload).digest('hex').toUpperCase();
 
   const startedTimeMs = student.startedAt ? new Date(student.startedAt).getTime() : now - 60000;
@@ -690,14 +755,15 @@ app.post('/api/student/submit', (req, res) => {
   student.timeSpentSeconds = timeSpentSeconds;
   student.verificationHash = verificationHash;
   student.currentAnswers = answers || {};
-  writeJSON(STUDENTS_FILE, students);
 
-  // Append to submissions.json
-  const submissions = readJSON(SUBMISSIONS_FILE, []);
+  // Append to batch submissions
+  if (!Array.isArray(batch.submissions)) batch.submissions = [];
   const submissionRecord = {
     submissionId: 'SUB-' + crypto.randomUUID().substring(0, 8).toUpperCase(),
+    batchId: batch.batchId,
+    batchName: batch.batchName,
     candidate: { name: student.name, id: student.studentId },
-    examTitle: config.examTitle,
+    examTitle: batch.examTitle,
     score,
     totalQuestions: total,
     violations: student.violations || [],
@@ -707,16 +773,18 @@ app.post('/api/student/submit', (req, res) => {
     timeSpentSeconds,
     verificationHash
   };
-  submissions.unshift(submissionRecord);
-  writeJSON(SUBMISSIONS_FILE, submissions);
+  batch.submissions.unshift(submissionRecord);
+  writeJSON(BATCHES_FILE, batches);
 
   // Return certified scorecard
   res.json({
     success: true,
     data: {
       submissionId: submissionRecord.submissionId,
+      batchId: batch.batchId,
+      batchName: batch.batchName,
       candidate: { name: student.name, id: student.studentId },
-      examTitle: config.examTitle,
+      examTitle: batch.examTitle,
       score,
       totalQuestions: total,
       timeSpentSeconds,
@@ -729,13 +797,138 @@ app.post('/api/student/submit', (req, res) => {
 });
 
 // -----------------------------------------------------------------------------
-// TEACHER DASHBOARD & PROGRESS MONITORING APIS
+// TEACHER BATCH MANAGEMENT & PROGRESS MONITORING APIS
 // -----------------------------------------------------------------------------
 
-// Teacher: Get Real-Time Live Student Progress
+// Teacher: List all Batches
+app.get('/api/teacher/batches', checkTeacherAuth, (req, res) => {
+  const batches = ensureBatchesInitialized();
+  const list = batches.map(b => {
+    const students = b.students || [];
+    const questions = b.questions || [];
+    return {
+      batchId: b.batchId,
+      batchName: b.batchName,
+      examTitle: b.examTitle,
+      examCode: b.examCode || '',
+      organization: b.organization || 'Department of Forensic Science',
+      durationMinutes: b.durationMinutes || 60,
+      violationLimit: b.violationLimit || 3,
+      isExamLive: b.isExamLive === true,
+      createdAt: b.createdAt,
+      studentCount: students.length,
+      questionCount: questions.length,
+      inProgressCount: students.filter(s => s.status === 'IN_PROGRESS').length,
+      lockedCount: students.filter(s => s.status === 'LOCKED').length,
+      submittedCount: students.filter(s => s.status === 'SUBMITTED').length
+    };
+  });
+  res.json({ success: true, batches: list });
+});
+
+// Teacher: Create a New Batch / Test
+app.post('/api/teacher/batches', checkTeacherAuth, (req, res) => {
+  const {
+    batchName,
+    examTitle,
+    organization,
+    durationMinutes,
+    violationLimit,
+    copyQuestionsFromBatchId
+  } = req.body;
+
+  if (!batchName || !batchName.trim()) {
+    return res.status(400).json({ success: false, message: 'Batch name is required.' });
+  }
+  if (!examTitle || !examTitle.trim()) {
+    return res.status(400).json({ success: false, message: 'Exam title is required.' });
+  }
+
+  const batches = ensureBatchesInitialized();
+  const baseSlug = batchName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'batch';
+  let newBatchId = baseSlug;
+  let counter = 2;
+  while (batches.some(b => b.batchId.toLowerCase() === newBatchId.toLowerCase())) {
+    newBatchId = `${baseSlug}-${counter++}`;
+  }
+
+  let initialQuestions = [];
+  if (copyQuestionsFromBatchId) {
+    const sourceBatch = batches.find(b => b.batchId.toLowerCase() === String(copyQuestionsFromBatchId).trim().toLowerCase());
+    if (sourceBatch && Array.isArray(sourceBatch.questions)) {
+      initialQuestions = JSON.parse(JSON.stringify(sourceBatch.questions));
+    }
+  }
+
+  const newBatch = {
+    batchId: newBatchId,
+    batchName: batchName.trim(),
+    examTitle: examTitle.trim(),
+    examCode: '',
+    organization: (organization || 'DEPARTMENT OF FORENSIC SCIENCE').trim(),
+    durationMinutes: Number(durationMinutes) || 60,
+    violationLimit: Number(violationLimit) || 3,
+    randomizeQuestions: true,
+    randomizeOptions: true,
+    isExamLive: false,
+    createdAt: new Date().toISOString(),
+    students: [],
+    questions: initialQuestions,
+    submissions: []
+  };
+
+  batches.push(newBatch);
+  writeJSON(BATCHES_FILE, batches);
+
+  console.log(`[BATCH CREATED] ${newBatch.batchName} (${newBatch.batchId}) with ${initialQuestions.length} questions.`);
+  res.json({
+    success: true,
+    message: `Batch "${newBatch.batchName}" created successfully!`,
+    batch: {
+      batchId: newBatch.batchId,
+      batchName: newBatch.batchName,
+      examTitle: newBatch.examTitle,
+      durationMinutes: newBatch.durationMinutes,
+      violationLimit: newBatch.violationLimit,
+      isExamLive: newBatch.isExamLive,
+      questionCount: initialQuestions.length
+    }
+  });
+});
+
+// Teacher: Delete a Batch
+app.post('/api/teacher/batches/delete', checkTeacherAuth, (req, res) => {
+  const { batchId } = req.body;
+  if (!batchId) return res.status(400).json({ success: false, message: 'Batch ID required.' });
+
+  const batches = ensureBatchesInitialized();
+  if (batches.length <= 1) {
+    return res.status(400).json({ success: false, message: 'Cannot delete the only remaining batch.' });
+  }
+
+  const idx = batches.findIndex(b => b.batchId.toLowerCase() === String(batchId).trim().toLowerCase());
+  if (idx === -1) {
+    return res.status(404).json({ success: false, message: 'Batch not found.' });
+  }
+
+  const removed = batches.splice(idx, 1)[0];
+  writeJSON(BATCHES_FILE, batches);
+
+  console.log(`[BATCH DELETED] ${removed.batchName} (${removed.batchId})`);
+  res.json({
+    success: true,
+    message: `Batch "${removed.batchName}" has been deleted.`,
+    nextBatchId: batches[0].batchId
+  });
+});
+
+// Teacher: Get Real-Time Live Student Progress (Scoped to Batch)
 app.get('/api/teacher/students', checkTeacherAuth, (req, res) => {
-  const students = readJSON(STUDENTS_FILE, []);
-  const questions = readJSON(QUESTIONS_FILE, []);
+  const { batch } = getBatchContext(req.query.batchId);
+  if (!batch) return res.status(404).json({ success: false, message: 'Batch not found.' });
+
+  const students = batch.students || [];
+  const questions = batch.questions || [];
   const totalQuestions = questions.length;
 
   const progressList = students.map(s => {
@@ -768,40 +961,46 @@ app.get('/api/teacher/students', checkTeacherAuth, (req, res) => {
   const submitted = students.filter(s => s.status === 'SUBMITTED').length;
   const notStarted = students.filter(s => s.status === 'NOT_STARTED').length;
 
-  const config = readJSON(CONFIG_FILE, {});
   res.json({
     success: true,
-    isExamLive: config.isExamLive === true,
+    batchId: batch.batchId,
+    batchName: batch.batchName,
+    examTitle: batch.examTitle,
+    isExamLive: batch.isExamLive === true,
     summary: { total, inProgress, locked, submitted, notStarted, totalQuestions },
     students: progressList
   });
 });
 
-// Teacher: Toggle Exam Live Master Switch
+// Teacher: Toggle Exam Live Master Switch (Per Batch)
 app.post('/api/teacher/exam/toggle', checkTeacherAuth, (req, res) => {
-  const { isExamLive } = req.body;
-  const config = readJSON(CONFIG_FILE, {});
-  config.isExamLive = Boolean(isExamLive);
-  writeJSON(CONFIG_FILE, config);
+  const { isExamLive, batchId } = req.body;
+  const { batches, batch } = getBatchContext(batchId);
+  if (!batch) return res.status(404).json({ success: false, message: 'Batch not found.' });
 
-  console.log(`[MASTER SWITCH] Teacher set exam live status to: ${config.isExamLive ? 'LIVE' : 'CLOSED'}`);
+  batch.isExamLive = Boolean(isExamLive);
+  writeJSON(BATCHES_FILE, batches);
+
+  console.log(`[MASTER SWITCH] Batch "${batch.batchName}" (${batch.batchId}) set to: ${batch.isExamLive ? 'LIVE' : 'CLOSED'}`);
   res.json({
     success: true,
-    isExamLive: config.isExamLive,
-    message: config.isExamLive
-      ? 'Examination is now LIVE! Students can now log in.'
-      : 'Examination is now CLOSED! Student logins are blocked.'
+    isExamLive: batch.isExamLive,
+    message: batch.isExamLive
+      ? `Examination for "${batch.batchName}" is now LIVE! Students can log in.`
+      : `Examination for "${batch.batchName}" is now CLOSED! Student logins are blocked.`
   });
 });
 
 // Teacher: Unlock a Locked Student
 app.post('/api/teacher/students/unlock', checkTeacherAuth, (req, res) => {
-  const { studentId } = req.body;
+  const { studentId, batchId } = req.body;
 
   if (!studentId) return res.status(400).json({ success: false, message: 'Student ID required.' });
 
-  const students = readJSON(STUDENTS_FILE, []);
-  const student = students.find(s => s.studentId.toLowerCase() === studentId.trim().toLowerCase());
+  const { batches, batch } = getBatchContext(batchId);
+  if (!batch) return res.status(404).json({ success: false, message: 'Batch not found.' });
+
+  const student = (batch.students || []).find(s => s.studentId.toLowerCase() === studentId.trim().toLowerCase());
 
   if (!student) {
     return res.status(404).json({ success: false, message: 'Student not found.' });
@@ -812,26 +1011,28 @@ app.post('/api/teacher/students/unlock', checkTeacherAuth, (req, res) => {
   student.lockReason = null;
   student.lockedAt = null;
   student.violations = []; // Reset violations counter back to 0 upon unlock
-  writeJSON(STUDENTS_FILE, students);
+  writeJSON(BATCHES_FILE, batches);
 
-  console.log(`[EXAM UNLOCKED] Teacher unlocked student ${student.name} (${student.studentId})`);
+  console.log(`[EXAM UNLOCKED] Teacher unlocked student ${student.name} (${student.studentId}) in batch ${batch.batchId}`);
   res.json({ success: true, message: `Account unlocked for ${student.name}. They may now continue their assessment.` });
 });
 
 // Teacher: Reset Password for a Student
 app.post('/api/teacher/students/reset-password', checkTeacherAuth, (req, res) => {
-  const { studentId } = req.body;
+  const { studentId, batchId } = req.body;
   if (!studentId) return res.status(400).json({ success: false, message: 'Student ID required.' });
 
-  const students = readJSON(STUDENTS_FILE, []);
-  const student = students.find(s => s.studentId.toLowerCase() === studentId.trim().toLowerCase());
+  const { batches, batch } = getBatchContext(batchId);
+  if (!batch) return res.status(404).json({ success: false, message: 'Batch not found.' });
+
+  const student = (batch.students || []).find(s => s.studentId.toLowerCase() === studentId.trim().toLowerCase());
 
   if (!student) {
     return res.status(404).json({ success: false, message: 'Student not found.' });
   }
 
   student.password = student.studentId;
-  writeJSON(STUDENTS_FILE, students);
+  writeJSON(BATCHES_FILE, batches);
 
   console.log(`[PASSWORD RESET] Teacher reset password for ${student.name} (${student.studentId}) -> ${student.password}`);
   res.json({
@@ -843,11 +1044,13 @@ app.post('/api/teacher/students/reset-password', checkTeacherAuth, (req, res) =>
 
 // Teacher: Reset Exam for a Student (Fresh Retake)
 app.post('/api/teacher/students/reset-exam', checkTeacherAuth, (req, res) => {
-  const { studentId } = req.body;
+  const { studentId, batchId } = req.body;
   if (!studentId) return res.status(400).json({ success: false, message: 'Student ID required.' });
 
-  const students = readJSON(STUDENTS_FILE, []);
-  const student = students.find(s => s.studentId.toLowerCase() === studentId.trim().toLowerCase());
+  const { batches, batch } = getBatchContext(batchId);
+  if (!batch) return res.status(404).json({ success: false, message: 'Batch not found.' });
+
+  const student = (batch.students || []).find(s => s.studentId.toLowerCase() === studentId.trim().toLowerCase());
 
   if (!student) {
     return res.status(404).json({ success: false, message: 'Student not found.' });
@@ -872,14 +1075,13 @@ app.post('/api/teacher/students/reset-exam', checkTeacherAuth, (req, res) => {
   student.verificationHash = null;
   student.flaggedQuestions = [];
   delete student.assignedQuestionIds;
-  writeJSON(STUDENTS_FILE, students);
 
-  // Remove previous submission record if any
-  const submissions = readJSON(SUBMISSIONS_FILE, []);
-  const filteredSubmissions = submissions.filter(s => s.candidate?.id?.toLowerCase() !== student.studentId.toLowerCase());
-  writeJSON(SUBMISSIONS_FILE, filteredSubmissions);
+  if (Array.isArray(batch.submissions)) {
+    batch.submissions = batch.submissions.filter(s => s.candidate?.id?.toLowerCase() !== student.studentId.toLowerCase());
+  }
+  writeJSON(BATCHES_FILE, batches);
 
-  console.log(`[EXAM RESET] Teacher reset exam for ${student.name} (${student.studentId})`);
+  console.log(`[EXAM RESET] Teacher reset exam for ${student.name} (${student.studentId}) in batch ${batch.batchId}`);
   res.json({
     success: true,
     message: `Exam for ${student.name} (${student.studentId}) has been completely reset. They can now start fresh.`
@@ -888,10 +1090,13 @@ app.post('/api/teacher/students/reset-exam', checkTeacherAuth, (req, res) => {
 
 // Teacher: Remove a Student from Roster
 app.post('/api/teacher/students/delete', checkTeacherAuth, (req, res) => {
-  const { studentId } = req.body;
+  const { studentId, batchId } = req.body;
   if (!studentId) return res.status(400).json({ success: false, message: 'Student ID required.' });
 
-  const students = readJSON(STUDENTS_FILE, []);
+  const { batches, batch } = getBatchContext(batchId);
+  if (!batch) return res.status(404).json({ success: false, message: 'Batch not found.' });
+
+  const students = batch.students || [];
   const studentIndex = students.findIndex(s => s.studentId.toLowerCase() === studentId.trim().toLowerCase());
 
   if (studentIndex === -1) {
@@ -899,17 +1104,14 @@ app.post('/api/teacher/students/delete', checkTeacherAuth, (req, res) => {
   }
 
   const removedStudent = students.splice(studentIndex, 1)[0];
-  writeJSON(STUDENTS_FILE, students);
+  activeStudentSessions.delete(getDisconnectKey(batch.batchId, removedStudent.studentId));
 
-  // Clear from active sessions
-  activeStudentSessions.delete(removedStudent.studentId);
+  if (Array.isArray(batch.submissions)) {
+    batch.submissions = batch.submissions.filter(s => s.candidate?.id?.toLowerCase() !== removedStudent.studentId.toLowerCase());
+  }
+  writeJSON(BATCHES_FILE, batches);
 
-  // Remove previous submission record if any
-  const submissions = readJSON(SUBMISSIONS_FILE, []);
-  const filteredSubmissions = submissions.filter(s => s.candidate?.id?.toLowerCase() !== removedStudent.studentId.toLowerCase());
-  writeJSON(SUBMISSIONS_FILE, filteredSubmissions);
-
-  console.log(`[STUDENT REMOVED] Teacher removed student ${removedStudent.name} (${removedStudent.studentId})`);
+  console.log(`[STUDENT REMOVED] Teacher removed student ${removedStudent.name} (${removedStudent.studentId}) from batch ${batch.batchId}`);
   res.json({
     success: true,
     message: `Student ${removedStudent.name} (${removedStudent.studentId}) has been removed from the roster.`
@@ -918,11 +1120,14 @@ app.post('/api/teacher/students/delete', checkTeacherAuth, (req, res) => {
 
 // Teacher: Import Students from CSV / Text with Auto System Password Generation
 app.post('/api/teacher/students/import-csv', checkTeacherAuth, (req, res) => {
-  const { csvText, mode } = req.body; // mode: 'replace' | 'append'
+  const { csvText, mode, batchId } = req.body; // mode: 'replace' | 'append'
 
   if (!csvText || typeof csvText !== 'string') {
     return res.status(400).json({ success: false, message: 'CSV text data required.' });
   }
+
+  const { batches, batch } = getBatchContext(batchId);
+  if (!batch) return res.status(404).json({ success: false, message: 'Batch not found.' });
 
   const lines = csvText.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 0);
   if (lines.length === 0) {
@@ -930,13 +1135,13 @@ app.post('/api/teacher/students/import-csv', checkTeacherAuth, (req, res) => {
   }
 
   const newStudents = [];
-  const existingStudents = readJSON(STUDENTS_FILE, []);
+  const existingStudents = batch.students || [];
   const existingIds = new Set(existingStudents.map(s => s.studentId.toLowerCase()));
 
-  // Process rows (Supports header detection: Name, StudentID or Roll, Name)
+  // Process rows (Supports header detection: only treat first line as header if it has no digits)
   let startIndex = 0;
   const firstLine = lines[0].toLowerCase();
-  if (firstLine.includes('name') || firstLine.includes('roll') || firstLine.includes('id')) {
+  if (!/\d/.test(firstLine) && (firstLine.includes('name') || firstLine.includes('roll') || /\bid\b/.test(firstLine))) {
     startIndex = 1;
   }
 
@@ -978,6 +1183,7 @@ app.post('/api/teacher/students/import-csv', checkTeacherAuth, (req, res) => {
       percentage: null,
       isPassed: null,
       startedAt: null,
+      examEndTime: null,
       submittedAt: null,
       timeSpentSeconds: null,
       verificationHash: null
@@ -991,26 +1197,30 @@ app.post('/api/teacher/students/import-csv', checkTeacherAuth, (req, res) => {
     });
   }
 
-  let finalStudents = [];
   if (mode === 'append') {
-    finalStudents = [...existingStudents, ...newStudents];
+    const filteredNew = newStudents.filter(ns => !existingIds.has(ns.studentId.toLowerCase()));
+    batch.students = [...existingStudents, ...filteredNew];
   } else {
-    finalStudents = newStudents;
+    batch.students = newStudents;
   }
 
-  writeJSON(STUDENTS_FILE, finalStudents);
+  writeJSON(BATCHES_FILE, batches);
   res.json({
     success: true,
-    message: `Successfully generated credentials for ${newStudents.length} students.`,
-    count: finalStudents.length
+    message: `Successfully saved ${newStudents.length} students into "${batch.batchName}".`,
+    count: batch.students.length
   });
 });
 
-// Teacher: Download Credentials Sheet (CSV) with System-Generated Passwords
+// Teacher: Download Credentials Sheet (CSV)
 app.get('/api/teacher/students/export-credentials', checkTeacherAuth, (req, res) => {
-  const students = readJSON(STUDENTS_FILE, []);
-  const headers = ['Student ID', 'Student Name', 'System Password', 'Status'];
+  const { batch } = getBatchContext(req.query.batchId);
+  if (!batch) return res.status(404).json({ success: false, message: 'Batch not found.' });
+
+  const students = batch.students || [];
+  const headers = ['Batch', 'Student ID', 'Student Name', 'System Password', 'Status'];
   const rows = students.map(s => [
+    `"${(batch.batchName || '').replace(/"/g, '""')}"`,
     `"${s.studentId}"`,
     `"${(s.name || '').replace(/"/g, '""')}"`,
     `"${s.password}"`,
@@ -1019,14 +1229,18 @@ app.get('/api/teacher/students/export-credentials', checkTeacherAuth, (req, res)
 
   const csv = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
   res.setHeader('Content-Type', 'text/csv');
-  res.setHeader('Content-Disposition', 'attachment; filename="student_credentials_passwords.csv"');
+  res.setHeader('Content-Disposition', `attachment; filename="${batch.batchId}_credentials.csv"`);
   res.send(csv);
 });
 
 // Teacher: Download Full Progress & Results Sheet (CSV)
 app.get('/api/teacher/export-progress', checkTeacherAuth, (req, res) => {
-  const students = readJSON(STUDENTS_FILE, []);
+  const { batch } = getBatchContext(req.query.batchId);
+  if (!batch) return res.status(404).json({ success: false, message: 'Batch not found.' });
+
+  const students = batch.students || [];
   const headers = [
+    'Batch',
     'Enrollment / Student ID',
     'Student Name',
     'Password',
@@ -1042,6 +1256,7 @@ app.get('/api/teacher/export-progress', checkTeacherAuth, (req, res) => {
   ];
 
   const rows = students.map(s => [
+    `"${(batch.batchName || '').replace(/"/g, '""')}"`,
     `"${s.studentId}"`,
     `"${(s.name || '').replace(/"/g, '""')}"`,
     `"${s.password || s.studentId}"`,
@@ -1058,22 +1273,28 @@ app.get('/api/teacher/export-progress', checkTeacherAuth, (req, res) => {
 
   const csv = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
   res.setHeader('Content-Type', 'text/csv');
-  res.setHeader('Content-Disposition', 'attachment; filename="forensic_students_progress_sheet.csv"');
+  res.setHeader('Content-Disposition', `attachment; filename="${batch.batchId}_progress_sheet.csv"`);
   res.send(csv);
 });
 
-// Teacher: Question Bank Management
+// Teacher: Question Bank Management (Per Batch)
 app.get('/api/teacher/questions', checkTeacherAuth, (req, res) => {
-  const questions = readJSON(QUESTIONS_FILE, []);
+  const { batch } = getBatchContext(req.query.batchId);
+  if (!batch) return res.status(404).json({ success: false, message: 'Batch not found.' });
+
+  const questions = batch.questions || [];
   res.json({ success: true, count: questions.length, questions });
 });
 
 app.post('/api/teacher/questions', checkTeacherAuth, (req, res) => {
-  const { questions, mode } = req.body;
+  const { questions, mode, batchId } = req.body;
 
   if (!Array.isArray(questions) || questions.length === 0) {
     return res.status(400).json({ success: false, message: 'Invalid question list.' });
   }
+
+  const { batches, batch } = getBatchContext(batchId);
+  if (!batch) return res.status(404).json({ success: false, message: 'Batch not found.' });
 
   for (let i = 0; i < questions.length; i++) {
     const q = questions[i];
@@ -1085,40 +1306,78 @@ app.post('/api/teacher/questions', checkTeacherAuth, (req, res) => {
     }
   }
 
-  let finalQuestions = [];
   if (mode === 'append') {
-    const existing = readJSON(QUESTIONS_FILE, []);
-    finalQuestions = [...existing, ...questions];
+    batch.questions = [...(batch.questions || []), ...questions];
   } else {
-    finalQuestions = questions;
+    batch.questions = questions;
   }
 
-  writeJSON(QUESTIONS_FILE, finalQuestions);
-  res.json({ success: true, message: `Question bank updated (${finalQuestions.length} questions).`, count: finalQuestions.length });
-});
-
-// Teacher: Update Config
-app.post('/api/teacher/config', checkTeacherAuth, (req, res) => {
-  const current = readJSON(CONFIG_FILE, {});
-  const updated = { ...current, ...req.body };
-  writeJSON(CONFIG_FILE, updated);
-  res.json({ success: true, message: 'Settings saved.', config: updated });
-});
-
-// Public Exam Info
-app.get('/api/quiz/info', (req, res) => {
-  const config = readJSON(CONFIG_FILE, {});
-  const questions = readJSON(QUESTIONS_FILE, []);
+  writeJSON(BATCHES_FILE, batches);
   res.json({
     success: true,
-    isExamLive: config.isExamLive === true,
-    examTitle: config.examTitle || 'Questioned Document Examination',
-    examCode: config.examCode || '',
-    organization: config.organization || 'Department of Forensic Science',
-    durationMinutes: config.durationMinutes || 60,
-    violationLimit: config.violationLimit || 3,
-    passingScorePercent: config.passingScorePercent || 70,
-    totalQuestions: questions.length
+    message: `Question bank updated for "${batch.batchName}" (${batch.questions.length} questions).`,
+    count: batch.questions.length
+  });
+});
+
+// Teacher: Update Batch Config & Global Teacher Passcode
+app.post('/api/teacher/config', checkTeacherAuth, (req, res) => {
+  const { batchId, batchName, examTitle, organization, durationMinutes, violationLimit, teacherPasscode } = req.body;
+  const { batches, batch } = getBatchContext(batchId);
+  if (!batch) return res.status(404).json({ success: false, message: 'Batch not found.' });
+
+  if (batchName && batchName.trim()) batch.batchName = batchName.trim();
+  if (examTitle && examTitle.trim()) batch.examTitle = examTitle.trim();
+  if (organization && organization.trim()) batch.organization = organization.trim();
+  if (durationMinutes !== undefined) batch.durationMinutes = Number(durationMinutes) || 60;
+  if (violationLimit !== undefined) batch.violationLimit = Number(violationLimit) || 3;
+
+  writeJSON(BATCHES_FILE, batches);
+
+  if (teacherPasscode && teacherPasscode.trim()) {
+    const currentConfig = readJSON(CONFIG_FILE, {});
+    currentConfig.teacherPasscode = teacherPasscode.trim();
+    writeJSON(CONFIG_FILE, currentConfig);
+  }
+
+  res.json({ success: true, message: `Settings saved for "${batch.batchName}".`, batch });
+});
+
+// Public Batches List (For Student Login Selector)
+app.get('/api/batches/public', (req, res) => {
+  const batches = ensureBatchesInitialized();
+  res.json({
+    success: true,
+    batches: batches.map(b => ({
+      batchId: b.batchId,
+      batchName: b.batchName,
+      examTitle: b.examTitle || 'Questioned Document Examination',
+      examCode: b.examCode || '',
+      organization: b.organization || 'Department of Forensic Science',
+      durationMinutes: b.durationMinutes || 60,
+      violationLimit: b.violationLimit || 3,
+      isExamLive: b.isExamLive === true,
+      totalQuestions: (b.questions || []).length
+    }))
+  });
+});
+
+// Public Exam Info (Accepts optional ?batchId=...)
+app.get('/api/quiz/info', (req, res) => {
+  const { batch } = getBatchContext(req.query.batchId);
+  if (!batch) return res.status(404).json({ success: false, message: 'Batch not found.' });
+
+  res.json({
+    success: true,
+    batchId: batch.batchId,
+    batchName: batch.batchName,
+    isExamLive: batch.isExamLive === true,
+    examTitle: batch.examTitle || 'Questioned Document Examination',
+    examCode: batch.examCode || '',
+    organization: batch.organization || 'Department of Forensic Science',
+    durationMinutes: batch.durationMinutes || 60,
+    violationLimit: batch.violationLimit || 3,
+    totalQuestions: (batch.questions || []).length
   });
 });
 

@@ -93,6 +93,7 @@
 
     <div class="hud-panel login-card">
       <div style="text-align:center; margin-bottom:20px;">
+        <span class="badge badge-blue" id="batchBadge" style="display:none; margin-bottom:6px;"></span>
         <h1 style="font-size:1.35rem; margin-top:4px;" id="examTitleHead">Questioned Document Examination</h1>
         <p class="mono text-muted" style="font-size:0.78rem; margin-top:6px;" id="orgName">Department of Forensic Science</p>
       </div>
@@ -106,15 +107,19 @@
       <!-- Alert Notification -->
       <div id="alertBox" class="alert-box"></div>
 
-      <!-- Student Login Form -->
-      <form id="studentLoginForm" onsubmit="return false;">
-        <div class="form-group">
-          <label class="form-label" for="batchSelect">Select Batch / Examination *</label>
-          <select id="batchSelect" class="form-control" required>
-            <option value="">Loading batches...</option>
-          </select>
+      <!-- Missing Batch Link Gate (shown only when no batch is in the URL) -->
+      <div id="missingBatchBox" style="display:none; text-align:center; padding:12px 0;">
+        <p style="font-size:0.88rem; color:var(--text-secondary); margin-bottom:14px;">
+          Please open the dedicated examination link provided by your instructor, or enter your alphanumeric <strong>Batch ID</strong> below:
+        </p>
+        <div style="display:flex; gap:8px;">
+          <input type="text" id="manualBatchInput" class="form-control" placeholder="Enter Batch ID (e.g. A7K9M2P4)" style="text-transform:uppercase;">
+          <button type="button" id="goToBatchBtn" class="btn btn-primary" style="white-space:nowrap;">Open Portal ➔</button>
         </div>
+      </div>
 
+      <!-- Student Login Form (bound to the URL's batch) -->
+      <form id="studentLoginForm" onsubmit="return false;">
         <div class="form-group">
           <label class="form-label" for="studentId">Candidate Roll No / Student ID *</label>
           <input type="text" id="studentId" class="form-control" placeholder="Enter Roll Number" required
@@ -154,62 +159,19 @@
     document.addEventListener('DOMContentLoaded', async () => {
       const alertBox = document.getElementById('alertBox');
       const loginBtn = document.getElementById('loginBtn');
-      const batchSelect = document.getElementById('batchSelect');
+      const loginForm = document.getElementById('studentLoginForm');
+      const missingBatchBox = document.getElementById('missingBatchBox');
+      const manualBatchInput = document.getElementById('manualBatchInput');
+      const goToBatchBtn = document.getElementById('goToBatchBtn');
+      const batchBadge = document.getElementById('batchBadge');
+      const liveBanner = document.getElementById('examLiveStatusBanner');
       const studentIdInput = document.getElementById('studentId');
       const passwordInput = document.getElementById('studentPassword');
 
-      let availableBatches = [];
-
-      function updateSelectedBatchUI(batch) {
-        if (!batch) return;
-        document.getElementById('examTitleHead').textContent = batch.examTitle || 'Questioned Document Examination';
-        document.getElementById('orgName').textContent = batch.organization || 'Department of Forensic Science';
-        document.getElementById('durationMinutesText').textContent = batch.durationMinutes || 60;
-
-        const liveBanner = document.getElementById('examLiveStatusBanner');
-        if (batch.isExamLive) {
-          liveBanner.style.cssText = 'background:#ecfdf5; border:1.5px solid #a7f3d0; color:#047857;';
-          liveBanner.innerHTML = '🟢 EXAMINATION IS LIVE • Logins are permitted';
-        } else {
-          liveBanner.style.cssText = 'background:#fffbeb; border:1.5px solid #fde68a; color:#b45309;';
-          liveBanner.innerHTML = '⏸️ EXAM NOT STARTED • Waiting for instructor to open exam';
-        }
-      }
-
-      // Fetch available batches
-      try {
-        const res = await fetch('/api/batches/public');
-        const data = await res.json();
-        if (data.success && Array.isArray(data.batches) && data.batches.length > 0) {
-          availableBatches = data.batches;
-          batchSelect.innerHTML = '';
-          data.batches.forEach(b => {
-            const opt = document.createElement('option');
-            opt.value = b.batchId;
-            opt.textContent = `${b.batchName} — ${b.examTitle} (${b.isExamLive ? 'LIVE' : 'Closed'})`;
-            batchSelect.appendChild(opt);
-          });
-
-          // Check URL ?batch= parameter
-          const urlParams = new URLSearchParams(window.location.search);
-          const preselect = urlParams.get('batch');
-          if (preselect && availableBatches.some(b => b.batchId.toLowerCase() === preselect.toLowerCase())) {
-            const matched = availableBatches.find(b => b.batchId.toLowerCase() === preselect.toLowerCase());
-            batchSelect.value = matched.batchId;
-          }
-
-          const current = availableBatches.find(b => b.batchId === batchSelect.value) || availableBatches[0];
-          updateSelectedBatchUI(current);
-        }
-      } catch (err) {
-        console.error('Batches fetch error:', err);
-      }
-
-      batchSelect.addEventListener('change', () => {
-        const selected = availableBatches.find(b => b.batchId === batchSelect.value);
-        updateSelectedBatchUI(selected);
-        alertBox.style.display = 'none';
-      });
+      // Extract batchId strictly from URL: /b/<batchId> or ?batch=<batchId>
+      const pathMatch = window.location.pathname.match(/^\/b\/([A-Za-z0-9_-]+)/i);
+      const urlParams = new URLSearchParams(window.location.search);
+      const activeBatchId = (pathMatch ? pathMatch[1] : urlParams.get('batch') || '').trim();
 
       function showAlert(msg, isWarning = false) {
         alertBox.textContent = msg;
@@ -217,15 +179,66 @@
         alertBox.style.display = 'block';
       }
 
+      if (goToBatchBtn && manualBatchInput) {
+        const navigateToBatch = () => {
+          const code = manualBatchInput.value.trim().toUpperCase();
+          if (!code || !/^[A-Z0-9_-]+$/i.test(code)) {
+            showAlert('Please enter a valid alphanumeric Batch ID.');
+            return;
+          }
+          window.location.href = `/b/${encodeURIComponent(code)}`;
+        };
+        goToBatchBtn.addEventListener('click', navigateToBatch);
+        manualBatchInput.addEventListener('keypress', (e) => {
+          if (e.key === 'Enter') navigateToBatch();
+        });
+      }
+
+      if (!activeBatchId) {
+        liveBanner.style.cssText = 'background:#f1f5f9; border:1px solid #cbd5e1; color:#475569;';
+        liveBanner.textContent = 'BATCH PORTAL LINK REQUIRED';
+        loginForm.style.display = 'none';
+        missingBatchBox.style.display = 'block';
+        return;
+      }
+
+      // Fetch metadata for this specific batch only
+      try {
+        const res = await fetch(`/api/quiz/info?batchId=${encodeURIComponent(activeBatchId)}`);
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          liveBanner.style.cssText = 'background:var(--accent-red-bg); border:1px solid #fecaca; color:#b91c1c;';
+          liveBanner.textContent = 'INVALID BATCH PORTAL LINK';
+          loginForm.style.display = 'none';
+          missingBatchBox.style.display = 'block';
+          showAlert(data.message || 'This batch link is invalid or no longer exists.');
+          return;
+        }
+
+        if (batchBadge) {
+          batchBadge.textContent = `${data.batchName} • ID: ${data.batchId}`;
+          batchBadge.style.display = 'inline-block';
+        }
+        document.getElementById('examTitleHead').textContent = data.examTitle || 'Questioned Document Examination';
+        document.getElementById('orgName').textContent = data.organization || 'Department of Forensic Science';
+        document.getElementById('durationMinutesText').textContent = data.durationMinutes || 60;
+
+        if (data.isExamLive) {
+          liveBanner.style.cssText = 'background:#ecfdf5; border:1.5px solid #a7f3d0; color:#047857;';
+          liveBanner.innerHTML = '🟢 EXAMINATION IS LIVE • Logins are permitted';
+        } else {
+          liveBanner.style.cssText = 'background:#fffbeb; border:1.5px solid #fde68a; color:#b45309;';
+          liveBanner.innerHTML = '⏸️ EXAM NOT STARTED • Waiting for instructor to open exam';
+        }
+      } catch (err) {
+        console.error('Batch info fetch error:', err);
+        showAlert('Unable to load batch information from server.');
+      }
+
       async function handleLogin() {
-        const batchId = batchSelect.value;
         const studentId = studentIdInput.value.trim();
         const password = passwordInput.value.trim();
 
-        if (!batchId) {
-          showAlert('Please select your Batch / Examination.');
-          return;
-        }
         if (!studentId || !password) {
           showAlert('Please enter both your Roll Number / Student ID and Password (Enrollment No).');
           return;
@@ -239,7 +252,7 @@
           const res = await fetch('/api/student/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ batchId, studentId, password })
+            body: JSON.stringify({ batchId: activeBatchId, studentId, password })
           });
 
           const data = await res.json();

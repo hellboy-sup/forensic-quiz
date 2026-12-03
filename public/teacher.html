@@ -140,6 +140,7 @@
           <select id="batchSelect" class="form-control" style="max-width:380px; font-weight:600;">
             <option value="default">Loading batches...</option>
           </select>
+          <span id="activeBatchIdBadge" class="badge badge-blue mono" style="font-size:0.78rem; padding:6px 10px;">ID: --</span>
           <button type="button" id="copyBatchLinkBtn" class="btn btn-secondary"
             style="font-size:0.8rem; padding:8px 14px;" title="Copy direct login link for this batch">
             🔗 Copy Student Link
@@ -369,6 +370,11 @@
       </div>
 
       <form id="createBatchForm" onsubmit="return false;">
+        <div class="form-group">
+          <label class="form-label">Batch ID (Alphanumeric — leave blank to auto-generate)</label>
+          <input type="text" id="newBatchIdInput" class="form-control mono" placeholder="e.g., FS2026B1 (letters & numbers only)" style="text-transform:uppercase;">
+        </div>
+
         <div class="form-group">
           <label class="form-label">Batch Name *</label>
           <input type="text" id="newBatchName" class="form-control" placeholder="e.g., MSc Forensic Batch B (2026)" required>

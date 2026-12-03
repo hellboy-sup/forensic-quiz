@@ -20,6 +20,11 @@ app.use((req, res, next) => {
 });
 app.use(express.static(path.join(__dirname, 'public')));
 
+// Dedicated per-batch Student Portal route (/b/:batchId)
+app.get('/b/:batchId', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
 // File Paths
 const DATA_DIR = path.join(__dirname, 'data');
 const QUESTIONS_FILE = path.join(DATA_DIR, 'questions.json');
@@ -829,6 +834,7 @@ app.get('/api/teacher/batches', checkTeacherAuth, (req, res) => {
 // Teacher: Create a New Batch / Test
 app.post('/api/teacher/batches', checkTeacherAuth, (req, res) => {
   const {
+    batchId: requestedBatchId,
     batchName,
     examTitle,
     organization,
@@ -845,11 +851,28 @@ app.post('/api/teacher/batches', checkTeacherAuth, (req, res) => {
   }
 
   const batches = ensureBatchesInitialized();
-  const baseSlug = batchName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'batch';
-  let newBatchId = baseSlug;
-  let counter = 2;
-  while (batches.some(b => b.batchId.toLowerCase() === newBatchId.toLowerCase())) {
-    newBatchId = `${baseSlug}-${counter++}`;
+
+  let newBatchId = '';
+  if (requestedBatchId && requestedBatchId.trim()) {
+    const cleaned = requestedBatchId.trim().toUpperCase();
+    if (!/^[A-Z0-9]+$/.test(cleaned)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Batch ID must contain only alphanumeric characters (letters and numbers, no spaces or symbols).'
+      });
+    }
+    if (batches.some(b => b.batchId.toLowerCase() === cleaned.toLowerCase())) {
+      return res.status(400).json({
+        success: false,
+        message: `Batch ID "${cleaned}" already exists. Choose a different ID or leave blank to auto-generate.`
+      });
+    }
+    newBatchId = cleaned;
+  } else {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    do {
+      newBatchId = Array.from({ length: 8 }, () => chars.charAt(Math.floor(Math.random() * chars.length))).join('');
+    } while (batches.some(b => b.batchId.toLowerCase() === newBatchId.toLowerCase()));
   }
 
   let initialQuestions = [];

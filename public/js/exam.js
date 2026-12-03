@@ -135,7 +135,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       if (statusData.status === 'SUBMITTED') {
         alert('This assessment has already been completed and submitted.');
-        window.location.href = '/index.html';
+        window.location.href = `/b/${encodeURIComponent(batchId)}`;
         return;
       }
       if (typeof statusData.remainingSeconds === 'number') {

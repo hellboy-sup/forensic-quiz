@@ -50,6 +50,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Batch Selector & Modals
   const batchSelect = document.getElementById('batchSelect');
+  const activeBatchIdBadge = document.getElementById('activeBatchIdBadge');
   const copyBatchLinkBtn = document.getElementById('copyBatchLinkBtn');
   const openCreateBatchBtn = document.getElementById('openCreateBatchBtn');
   const deleteBatchBtn = document.getElementById('deleteBatchBtn');
@@ -57,6 +58,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const closeCreateBatchModalBtn = document.getElementById('closeCreateBatchModalBtn');
   const cancelCreateBatchBtn = document.getElementById('cancelCreateBatchBtn');
   const confirmCreateBatchBtn = document.getElementById('confirmCreateBatchBtn');
+  const newBatchIdInput = document.getElementById('newBatchIdInput');
   const newBatchNameInput = document.getElementById('newBatchName');
   const newBatchExamTitleInput = document.getElementById('newBatchExamTitle');
   const newBatchDurationInput = document.getElementById('newBatchDuration');
@@ -227,10 +229,13 @@ document.addEventListener('DOMContentLoaded', () => {
         batchesCache.forEach(b => {
           const opt = document.createElement('option');
           opt.value = b.batchId;
-          opt.textContent = `${b.batchName} (${b.studentCount} students • ${b.questionCount} Qs • ${b.isExamLive ? 'LIVE' : 'Closed'})`;
+          opt.textContent = `[${b.batchId}] ${b.batchName} (${b.studentCount} students • ${b.questionCount} Qs • ${b.isExamLive ? 'LIVE' : 'Closed'})`;
           batchSelect.appendChild(opt);
         });
         batchSelect.value = activeBatchId;
+      }
+      if (activeBatchIdBadge) {
+        activeBatchIdBadge.textContent = `ID: ${activeBatchId}`;
       }
 
       if (copyQuestionsFromSelect) {
@@ -251,6 +256,7 @@ document.addEventListener('DOMContentLoaded', () => {
     batchSelect.addEventListener('change', () => {
       activeBatchId = batchSelect.value;
       sessionStorage.setItem('forensic_active_batch_id', activeBatchId);
+      if (activeBatchIdBadge) activeBatchIdBadge.textContent = `ID: ${activeBatchId}`;
       fetchLiveProgress();
       loadQuestions();
       loadSettings();
@@ -259,12 +265,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (copyBatchLinkBtn) {
     copyBatchLinkBtn.addEventListener('click', async () => {
-      const url = `${window.location.origin}/index.html?batch=${encodeURIComponent(activeBatchId)}`;
+      const url = `${window.location.origin}/b/${encodeURIComponent(activeBatchId)}`;
       try {
         await navigator.clipboard.writeText(url);
-        alert(`Student login link copied!\n\n${url}`);
+        alert(`Student portal link copied for Batch [${activeBatchId}]!\n\n${url}`);
       } catch (e) {
-        prompt('Copy this direct student link:', url);
+        prompt('Copy this direct student portal link:', url);
       }
     });
   }
@@ -283,12 +289,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
   if (confirmCreateBatchBtn) {
     confirmCreateBatchBtn.addEventListener('click', async () => {
+      const customBatchId = newBatchIdInput ? newBatchIdInput.value.trim().toUpperCase() : '';
       const batchName = newBatchNameInput.value.trim();
       const examTitle = newBatchExamTitleInput.value.trim();
       const durationMinutes = Number(newBatchDurationInput.value) || 60;
       const violationLimit = Number(newBatchViolationsInput.value) || 3;
       const copyQuestionsFromBatchId = copyQuestionsFromSelect ? copyQuestionsFromSelect.value : '';
 
+      if (customBatchId && !/^[A-Z0-9]+$/.test(customBatchId)) {
+        alert('Batch ID must be alphanumeric only (letters and numbers, no spaces or symbols).');
+        return;
+      }
       if (!batchName || !examTitle) {
         alert('Please enter both Batch Name and Exam Title.');
         return;
@@ -305,6 +316,7 @@ document.addEventListener('DOMContentLoaded', () => {
             'x-teacher-token': teacherToken
           },
           body: JSON.stringify({
+            batchId: customBatchId || undefined,
             batchName,
             examTitle,
             durationMinutes,
@@ -316,6 +328,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (data.success) {
           activeBatchId = data.batch.batchId;
           sessionStorage.setItem('forensic_active_batch_id', activeBatchId);
+          if (newBatchIdInput) newBatchIdInput.value = '';
           newBatchNameInput.value = '';
           newBatchExamTitleInput.value = '';
           closeCreateModal();

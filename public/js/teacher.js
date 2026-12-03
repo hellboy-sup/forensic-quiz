@@ -279,10 +279,14 @@ document.addEventListener('DOMContentLoaded', () => {
     openCreateBatchBtn.addEventListener('click', () => {
       loadBatches();
       createBatchModal.style.display = 'flex';
+      createBatchModal.classList.add('active');
     });
   }
   const closeCreateModal = () => {
-    if (createBatchModal) createBatchModal.style.display = 'none';
+    if (createBatchModal) {
+      createBatchModal.classList.remove('active');
+      createBatchModal.style.display = 'none';
+    }
   };
   if (closeCreateBatchModalBtn) closeCreateBatchModalBtn.addEventListener('click', closeCreateModal);
   if (cancelCreateBatchBtn) cancelCreateBatchBtn.addEventListener('click', closeCreateModal);
@@ -704,10 +708,14 @@ document.addEventListener('DOMContentLoaded', () => {
   if (openAddQuestionBtn && addQuestionModal) {
     openAddQuestionBtn.addEventListener('click', () => {
       addQuestionModal.style.display = 'flex';
+      addQuestionModal.classList.add('active');
     });
   }
   const closeAddQModal = () => {
-    if (addQuestionModal) addQuestionModal.style.display = 'none';
+    if (addQuestionModal) {
+      addQuestionModal.classList.remove('active');
+      addQuestionModal.style.display = 'none';
+    }
   };
   if (closeAddQuestionModalBtn) closeAddQuestionModalBtn.addEventListener('click', closeAddQModal);
   if (cancelAddQuestionBtn) cancelAddQuestionBtn.addEventListener('click', closeAddQModal);
